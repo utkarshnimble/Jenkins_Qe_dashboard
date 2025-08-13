@@ -1,0 +1,31 @@
+version: "3.9"
+
+services:
+  jenkins-dashboard:
+    build: .
+    container_name: jenkins_dashboard
+    ports:
+      - "8501:8501"
+    environment:
+      # Set via environment, .env file, or compose env_file
+      - JENKINS_USER=${JENKINS_USER}
+      - JENKINS_TOKEN=${JENKINS_TOKEN}
+      - JENKINS_BASE_URL=${JENKINS_BASE_URL}
+      - INACTIVE_JOB_THRESHOLD_DAYS=${INACTIVE_JOB_THRESHOLD_DAYS:-60}
+      - ITEMS_PER_PAGE_DEFAULT=${ITEMS_PER_PAGE_DEFAULT:-50}
+      - REFRESH_INTERVAL_SECONDS=${REFRESH_INTERVAL_SECONDS:-300}
+      - TEST_JOB_EXCLUDE_WORDS=${TEST_JOB_EXCLUDE_WORDS}
+      - TEST_JOB_KEYWORDS=${TEST_JOB_KEYWORDS}
+      - DB_FILE=${DB_FILE:-db/jenkins_data.db}
+      - DASHBOARD_TITLE=${DASHBOARD_TITLE:-Jenkins Dashboard}
+      - PAGE_LAYOUT=${PAGE_LAYOUT:-wide}
+      - TIMEZONE=${TIMEZONE:-UTC}
+      - TIMEZONE_DISPLAY_FORMAT=${TIMEZONE_DISPLAY_FORMAT:-"%d %b %H:%M %Z"}
+    volumes:
+      - ./db:/app/db
+    restart: unless-stopped
+    # Optional: supply an env file in the project root (uncomment if used)
+    # env_file:
+    #   - .env
+
+
