@@ -2,8 +2,10 @@ import streamlit as st
 import plotly.express as px
 import plotly.graph_objects as go
 from datetime import datetime, timedelta
+import requests
 import pandas as pd
 from src.config import DashboardConfig
+from src.jenkins_api import trigger_builds_by_substring
 
 # Custom CSS for modern styling
 def load_custom_css():
@@ -318,10 +320,11 @@ def render_ui(df):
     
     with tab_col:
         # Use tabs for main navigation with enhanced styling
-        main_tab1, main_tab2, main_tab3 = st.tabs([
+        main_tab1, main_tab2, main_tab3, main_tab4 = st.tabs([
             "📊 Overview", 
             "🧹 Cleanup Insights", 
-            "📈 Analytics"
+            "📈 Analytics",
+            "🧪 QA Dashboard"
         ])
     
     with sync_col:
@@ -375,6 +378,9 @@ def render_ui(df):
     
     with main_tab3:
         render_analytics_tab(df)
+    
+    with main_tab4:
+        render_qa_dashboard_tab(df)
 
 
 def render_dashboard_tab(df):
@@ -383,6 +389,22 @@ def render_dashboard_tab(df):
     # Define total_items at the beginning
     total_items = len(df)
     
+    # Action bar to trigger builds for matching jobs
+    with st.expander("🚀 Actions", expanded=False):
+        col_a1, col_a2 = st.columns([0.7, 0.3])
+        with col_a1:
+            st.caption("Trigger builds for all pipelines whose name contains a substring (case-insensitive)")
+        with col_a2:
+            if st.button("Run all 'nform' pipelines", use_container_width=True):
+                with st.spinner("Triggering jobs with 'nform' in the name..."):
+                    triggered, failures = trigger_builds_by_substring(df, "nform")
+                if triggered > 0:
+                    st.success(f"Triggered {triggered} pipelines containing 'nform'.")
+                else:
+                    st.warning("No matching pipelines found to trigger.")
+                if failures:
+                    st.error(f"Failed to trigger: {', '.join(failures)}")
+
     # Horizontal Filter Bar - moved from sidebar to main content
     st.markdown("""
     <div class="section-header">
@@ -1447,3 +1469,1123 @@ def render_performance_insights(df):
             },
             use_container_width=True
         )
+
+
+def render_qa_dashboard_tab(df):
+    """Render the QA Dashboard tab showing only pipelines explicitly tagged for Selenium run via description."""
+    
+    # Strict filter: only pipelines whose description contains all required metadata markers
+    import re
+    def has_required_metadata(desc: str) -> bool:
+        if not isinstance(desc, str):
+            return False
+        try:
+            norm = re.sub(r"<[^>]+>", " ", str(desc))
+            norm = re.sub(r"\s+", " ", norm).strip().lower()
+        except Exception:
+            norm = str(desc).lower()
+        # Include pipeline if ANY one of these markers exists
+        patterns_any = [
+            r"\bowner_name\s*:\s*qe\b",
+            r"\bowner_email\s*:\s*qe@digite\.com\b",
+            r"\bdescription\s*:\s*this pipeline used for qe common app deployment\b",
+            r"\bother_tag\s*:\s*selenium\b",
+            r"\btags\s*:\s*selenium-run\b",
+        ]
+        return any(re.search(p, norm, flags=re.IGNORECASE) for p in patterns_any)
+
+    qa_pipelines = df[df["description"].apply(has_required_metadata)].copy()
+    
+    if qa_pipelines.empty:
+        st.warning("No pipelines found with required QA metadata in Description.")
+        st.info("💡 **Tip**: Ensure the job Description contains all required markers: Tags:Selenium-run, Owner_Name: qe, Owner_Email: qe@digite.com, Description: This Pipeline used for qe common app deployment, Other_Tag: Selenium. Then sync data.")
+        return
+    
+    # Compute display name: keep Nimble E2E Selenium as-is; otherwise use module folder from URL
+    def compute_display_name(row):
+        try:
+            name = row.get("name", "")
+            if name == "Nimble E2E Selenium":
+                return name
+            import re
+            from urllib.parse import unquote
+            url = unquote(str(row.get("url", "")))
+            # Regex: capture module after /job/product_modules/job/<module>/
+            m = re.search(r"/job/product_modules/job/([^/]+)/", url, flags=re.IGNORECASE)
+            if m:
+                return m.group(1)
+            # Fallback: derive from folder path if available
+            folder = str(row.get("folder", ""))
+            if folder.startswith("product_modules/"):
+                parts = folder.split("/")
+                if len(parts) >= 2:
+                    return parts[1]
+            return name
+        except Exception:
+            return row.get("name", "")
+
+    qa_pipelines["display_name"] = qa_pipelines.apply(compute_display_name, axis=1)
+
+    # Convert duration from milliseconds to minutes for better readability
+    qa_pipelines["avg_build_duration_min"] = qa_pipelines["avg_build_duration"] / 60000
+    qa_pipelines["last_build_duration_min"] = qa_pipelines["last_build_duration"] / 60000
+    qa_pipelines["avg_successful_duration_min"] = qa_pipelines["avg_successful_duration"] / 60000
+    qa_pipelines["avg_failed_duration_min"] = qa_pipelines["avg_failed_duration"] / 60000
+    
+    # Header section
+    st.markdown(f"""
+    <div class="modern-header">
+        <h1>🧪 QA Dashboard - Selected Pipelines</h1>
+        <p style=\"color: #ffffff;\">Pipelines from the configured Jenkins paths</p>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Create sub-tabs for different QA analyses
+    qa_tab1, qa_tab2, qa_tab3, qa_tab4, qa_tab5, qa_tab6 = st.tabs([
+        "📊 Pipeline Overview", 
+        "📈 Performance Analysis", 
+        "🔍 Build Analysis",
+        "📋 Build Test Results",
+        "📊 Detailed Reports",
+        "🚀 SwiftEnterprise"
+    ])
+    
+    with qa_tab1:
+        render_qa_pipeline_overview(qa_pipelines)
+    
+    with qa_tab2:
+        render_qa_performance_analysis(qa_pipelines)
+    
+    with qa_tab3:
+        render_qa_build_analysis(qa_pipelines)
+    
+    with qa_tab4:
+        render_qa_build_test_results(qa_pipelines)
+    
+    with qa_tab5:
+        render_qa_detailed_reports(qa_pipelines)
+    
+    with qa_tab6:
+        render_swift_enterprise_table(df)
+
+
+def render_qa_pipeline_overview(qa_pipelines):
+    """Render QA pipeline overview with key metrics"""
+    
+    st.markdown("""
+    <div class="section-header">
+        <h2>🎯 QA Pipeline Key Metrics</h2>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Calculate key metrics
+    total_pipelines = len(qa_pipelines)
+    avg_success_rate = qa_pipelines["success_rate"].mean()
+    avg_duration = qa_pipelines["avg_build_duration_min"].mean()
+    total_builds = qa_pipelines["total_builds"].sum()
+    
+    # KPI Cards
+    col1, col2, col3, col4 = st.columns(4)
+    
+    with col1:
+        st.metric(
+            "🧪 QA Pipelines", 
+            total_pipelines,
+            "E2E Test Suites"
+        )
+    
+    with col2:
+        color = "normal" if avg_success_rate > 80 else "inverse"
+        st.metric(
+            "✅ Avg Success Rate", 
+            f"{avg_success_rate:.1f}%",
+            delta_color=color
+        )
+    
+    with col3:
+        st.metric(
+            "⏱️ Avg Duration", 
+            f"{avg_duration:.1f} min",
+            f"({avg_duration/60:.1f} hours)"
+        )
+    
+    with col4:
+        st.metric(
+            "🔢 Total Builds", 
+            total_builds,
+            "All pipelines"
+        )
+    
+    # Pipeline Status Distribution
+    st.markdown("""
+    <div class="section-header">
+        <h2>📊 Pipeline Status Distribution</h2>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    status_counts = qa_pipelines["last_build_status"].value_counts()
+    
+    # Create pie chart for status distribution
+    fig = go.Figure(data=[go.Pie(
+        labels=status_counts.index,
+        values=status_counts.values,
+        hole=0.4,
+        marker_colors=['#ef4444', '#059669', '#d97706', '#3b82f6', '#8b5cf6'],
+        textinfo='label+percent+value',
+        textfont_size=14,
+        hoverinfo='label+value+percent'
+    )])
+    
+    fig.update_layout(
+        title="QA Pipeline Status Distribution",
+        showlegend=True,
+        height=400,
+        margin=dict(t=50, b=50, l=50, r=50)
+    )
+    
+    st.plotly_chart(fig, use_container_width=True)
+    
+    # Pipeline Summary Table
+    st.markdown("""
+    <div class="section-header">
+        <h2>📋 Pipeline Summary</h2>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    summary_df = qa_pipelines[["display_name", "folder", "last_build_status", "success_rate", "avg_build_duration_min", "total_builds", "url"]].copy()
+    
+    st.dataframe(
+        summary_df,
+        column_config={
+            "url": st.column_config.LinkColumn("🔗 Pipeline URL"),
+            "last_build_status": st.column_config.SelectboxColumn(
+                "🎯 Status",
+                options=sorted(qa_pipelines["last_build_status"].unique())
+            ),
+            "success_rate": st.column_config.NumberColumn(
+                "📊 Success Rate (%)",
+                format="%.1f%%",
+                help="Percentage of successful builds"
+            ),
+            "avg_build_duration_min": st.column_config.NumberColumn(
+                "⏱️ Avg Duration (min)",
+                format="%.1f",
+                help="Average build duration in minutes"
+            ),
+            "total_builds": st.column_config.NumberColumn(
+                "🔢 Total Builds",
+                format="%d"
+            ),
+            "display_name": st.column_config.TextColumn("Pipeline"),
+        },
+        use_container_width=True,
+        hide_index=True
+    )
+
+
+def render_qa_performance_analysis(qa_pipelines):
+    """Render QA performance analysis with duration statistics and correlations"""
+    
+    st.markdown("""
+    <div class="section-header">
+        <h2>📊 Duration Statistics</h2>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Duration statistics
+    col1, col2, col3, col4 = st.columns(4)
+    
+    with col1:
+        avg_duration = qa_pipelines["avg_build_duration_min"].mean()
+        st.metric("Average Duration", f"{avg_duration:.1f} min")
+    
+    with col2:
+        median_duration = qa_pipelines["avg_build_duration_min"].median()
+        st.metric("Median Duration", f"{median_duration:.1f} min")
+    
+    with col3:
+        max_duration = qa_pipelines["avg_build_duration_min"].max()
+        st.metric("Longest Duration", f"{max_duration:.1f} min")
+    
+    with col4:
+        min_duration = qa_pipelines["avg_build_duration_min"].min()
+        st.metric("Shortest Duration", f"{min_duration:.1f} min")
+    
+    # Build Duration Distribution
+    st.markdown("""
+    <div class="section-header">
+        <h2>📊 Build Duration Distribution</h2>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Create histogram of build durations
+    fig = go.Figure(data=[go.Histogram(
+        x=qa_pipelines["avg_build_duration_min"],
+        nbinsx=10,
+        marker_color='#6366f1',
+        marker_line_color='#4f46e5',
+        marker_line_width=1,
+        opacity=0.8
+    )])
+    
+    fig.update_layout(
+        title="Distribution of QA Pipeline Build Durations",
+        xaxis_title="Duration (minutes)",
+        yaxis_title="Number of Pipelines",
+        height=400,
+        margin=dict(t=50, b=50, l=50, r=50),
+        showlegend=False
+    )
+    
+    st.plotly_chart(fig, use_container_width=True)
+    
+    # Duration vs Success Rate Correlation
+    st.markdown("""
+    <div class="section-header">
+        <h2>📈 Duration vs Success Rate Correlation</h2>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Create scatter plot
+    fig = go.Figure()
+    
+    # Color mapping for status
+    color_map = {
+        'SUCCESS': '#10b981',
+        'FAILURE': '#ef4444',
+        'UNSTABLE': '#f59e0b',
+        'ABORTED': '#8b5cf6',
+        'IN_PROGRESS': '#06b6d4',
+        'Not Built': '#6b7280'
+    }
+    
+    for status in qa_pipelines['last_build_status'].unique():
+        status_data = qa_pipelines[qa_pipelines['last_build_status'] == status]
+        fig.add_trace(go.Scatter(
+            x=status_data["avg_build_duration_min"],
+            y=status_data["success_rate"],
+            mode='markers+text',
+            name=status,
+            text=status_data['display_name'],
+            textposition="top center",
+            marker=dict(
+                color=color_map.get(status, '#6366f1'),
+                size=12,
+                opacity=0.8
+            ),
+            hovertemplate='<b>%{text}</b><br>' +
+                         'Duration: %{x:.1f} min<br>' +
+                         'Success Rate: %{y:.1f}%<br>' +
+                         'Status: ' + status +
+                         '<extra></extra>'
+        ))
+    
+    fig.update_layout(
+        title="QA Pipeline Duration vs Success Rate Analysis",
+        xaxis_title="Average Build Duration (minutes)",
+        yaxis_title="Success Rate (%)",
+        height=500,
+        margin=dict(t=50, b=50, l=50, r=50),
+        hovermode='closest'
+    )
+    
+    st.plotly_chart(fig, use_container_width=True)
+
+
+def render_qa_build_analysis(qa_pipelines):
+    """Render detailed build analysis with pass/fail trends"""
+    
+    st.markdown("""
+    <div class="section-header">
+        <h2>🔍 Build Success/Failure Analysis</h2>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Build success analysis
+    col1, col2 = st.columns(2)
+    
+    with col1:
+        # Success vs Failure counts
+        success_data = []
+        failure_data = []
+        pipeline_names = []
+        
+        for _, pipeline in qa_pipelines.iterrows():
+            pipeline_names.append(pipeline['display_name'])
+            success_data.append(pipeline['success_count'])
+            failure_data.append(pipeline['failure_count'])
+        
+        fig = go.Figure(data=[
+            go.Bar(name='Success', x=pipeline_names, y=success_data, marker_color='#10b981'),
+            go.Bar(name='Failure', x=pipeline_names, y=failure_data, marker_color='#ef4444')
+        ])
+        
+        fig.update_layout(
+            title="Success vs Failure Builds",
+            xaxis_title="Pipeline",
+            yaxis_title="Number of Builds",
+            barmode='stack',
+            height=400,
+            margin=dict(t=50, b=50, l=50, r=50)
+        )
+        
+        st.plotly_chart(fig, use_container_width=True)
+    
+    with col2:
+        # Success rate comparison
+        fig = go.Figure(data=[go.Bar(
+            x=qa_pipelines['display_name'],
+            y=qa_pipelines['success_rate'],
+            marker_color=['#10b981' if rate >= 50 else '#ef4444' for rate in qa_pipelines['success_rate']],
+            text=[f"{rate:.1f}%" for rate in qa_pipelines['success_rate']],
+            textposition='auto',
+        )])
+        
+        fig.update_layout(
+            title="Success Rate Comparison",
+            xaxis_title="Pipeline",
+            yaxis_title="Success Rate (%)",
+            height=400,
+            margin=dict(t=50, b=50, l=50, r=50),
+            showlegend=False
+        )
+        
+        st.plotly_chart(fig, use_container_width=True)
+    
+    # Build trend analysis (if we have build history data)
+    st.markdown("""
+    <div class="section-header">
+        <h2>📈 Build Performance Trends</h2>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Performance insights
+    insights = []
+    
+    for _, pipeline in qa_pipelines.iterrows():
+        name = pipeline['display_name']
+        success_rate = pipeline['success_rate']
+        duration = pipeline['avg_build_duration_min']
+        
+        if success_rate < 20:
+            insights.append(f"🚨 **{name}**: Critical - Very low success rate ({success_rate:.1f}%)")
+        elif success_rate < 50:
+            insights.append(f"⚠️ **{name}**: Warning - Low success rate ({success_rate:.1f}%)")
+        elif success_rate < 80:
+            insights.append(f"📊 **{name}**: Fair - Moderate success rate ({success_rate:.1f}%)")
+        else:
+            insights.append(f"✅ **{name}**: Good - High success rate ({success_rate:.1f}%)")
+        
+        if duration > 300:  # > 5 hours
+            insights.append(f"🐌 **{name}**: Very long build duration ({duration:.1f} min)")
+        elif duration > 180:  # > 3 hours
+            insights.append(f"⏰ **{name}**: Long build duration ({duration:.1f} min)")
+    
+    if insights:
+        st.markdown("### 💡 Performance Insights:")
+        for insight in insights:
+            st.markdown(f"• {insight}")
+    else:
+        st.success("🎉 All QA pipelines are performing well!")
+
+
+def render_qa_build_test_results(qa_pipelines):
+    """Render detailed build-wise test results with pass/fail data"""
+    
+    st.markdown("""
+    <div class="section-header">
+        <h2>📋 Build-wise Test Results</h2>
+        <p>Detailed pass/fail analysis for each build with clickable navigation</p>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Create a comprehensive table with all build test results
+    all_build_results = []
+    
+    for _, pipeline in qa_pipelines.iterrows():
+        pipeline_name = pipeline['display_name']
+        build_test_results = pipeline.get('build_test_results', [])
+        
+        if not build_test_results:
+            continue
+            
+        for result in build_test_results:
+            all_build_results.append({
+                'pipeline': pipeline_name,
+                'build_number': result['build_number'],
+                'build_url': result['build_url'],
+                'build_result': result['build_result'],
+                'total_scenarios': result['total_scenarios'],
+                'passed_scenarios': result['passed_scenarios'],
+                'failed_scenarios': result['failed_scenarios'],
+                'scenario_pass_rate': result['scenario_pass_rate'],
+                'total_features': result['total_features'],
+                'passed_features': result['passed_features'],
+                'failed_features': result['failed_features'],
+                'feature_pass_rate': result['feature_pass_rate'],
+                'total_steps': result['total_steps'],
+                'passed_steps': result['passed_steps'],
+                'failed_steps': result['failed_steps'],
+                'step_pass_rate': result['step_pass_rate'],
+                'duration_min': result['duration'] / 60000 if result['duration'] else 0,
+                'timestamp': result['timestamp']
+            })
+    
+    if not all_build_results:
+        st.warning("No test results data available for the selected pipelines.")
+        st.info("💡 **Tip**: Only pipelines with Description 'Tags:Selenium-run' are processed for test results.")
+        return
+    
+    # Convert to DataFrame for easier manipulation
+    import pandas as pd
+    results_df = pd.DataFrame(all_build_results)
+    
+    # Build Results Summary
+    st.markdown("""
+    <div class="section-header">
+        <h2>📊 Test Results Summary</h2>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    col1, col2, col3, col4 = st.columns(4)
+    
+    with col1:
+        total_builds = len(results_df)
+        st.metric("Total Builds", total_builds)
+    
+    with col2:
+        avg_scenario_pass_rate = results_df['scenario_pass_rate'].mean()
+        st.metric("Avg Scenario Pass Rate", f"{avg_scenario_pass_rate:.1f}%")
+    
+    with col3:
+        avg_feature_pass_rate = results_df['feature_pass_rate'].mean()
+        st.metric("Avg Feature Pass Rate", f"{avg_feature_pass_rate:.1f}%")
+    
+    with col4:
+        total_scenarios = results_df['total_scenarios'].sum()
+        total_passed = results_df['passed_scenarios'].sum()
+        overall_pass_rate = (total_passed / total_scenarios * 100) if total_scenarios > 0 else 0
+        st.metric("Overall Pass Rate", f"{overall_pass_rate:.1f}%")
+    
+    # Build Results Table with Navigation
+    st.markdown("""
+    <div class="section-header">
+        <h2>🔗 Build Results Table (Click to Navigate)</h2>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Display interactive table (pipeline column already uses display_name)
+    st.dataframe(
+        results_df[['pipeline', 'build_number', 'build_result', 'total_scenarios', 'passed_scenarios', 
+                   'failed_scenarios', 'scenario_pass_rate', 'total_features', 'passed_features', 
+                   'failed_features', 'feature_pass_rate', 'duration_min', 'build_url']],
+        column_config={
+            "build_url": st.column_config.LinkColumn(
+                "🔗 Build Link",
+                help="Click to open build in Jenkins",
+                display_text="Open Build"
+            ),
+            "pipeline": st.column_config.TextColumn("Pipeline (module)"),
+            "build_number": st.column_config.NumberColumn("Build #", format="%d"),
+            "build_result": st.column_config.SelectboxColumn("Status"),
+            "total_scenarios": st.column_config.NumberColumn("Total Scenarios", format="%d"),
+            "passed_scenarios": st.column_config.NumberColumn("✅ Passed", format="%d"),
+            "failed_scenarios": st.column_config.NumberColumn("❌ Failed", format="%d"),
+            "scenario_pass_rate": st.column_config.NumberColumn("Scenario Pass %", format="%.1f%%"),
+            "total_features": st.column_config.NumberColumn("Total Features", format="%d"),
+            "passed_features": st.column_config.NumberColumn("✅ Features", format="%d"),
+            "failed_features": st.column_config.NumberColumn("❌ Features", format="%d"),
+            "feature_pass_rate": st.column_config.NumberColumn("Feature Pass %", format="%.1f%%"),
+            "duration_min": st.column_config.NumberColumn("Duration (min)", format="%.1f"),
+        },
+        use_container_width=True,
+        hide_index=True
+    )
+    
+    # Build Trend Analysis
+    st.markdown("""
+    <div class="section-header">
+        <h2>📈 Build Trend Analysis</h2>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Sort by build number for trend analysis
+    results_df_sorted = results_df.sort_values(['pipeline', 'build_number'])
+    
+    # Create trend charts for each pipeline
+    for pipeline_name in results_df['pipeline'].unique():
+        pipeline_data = results_df_sorted[results_df_sorted['pipeline'] == pipeline_name]
+        
+        st.markdown(f"### 🧪 {pipeline_name}")
+        
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            # Scenario pass rate trend
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(
+                x=pipeline_data['build_number'],
+                y=pipeline_data['scenario_pass_rate'],
+                mode='lines+markers',
+                name='Scenario Pass Rate',
+                line=dict(color='#10b981', width=3),
+                marker=dict(size=8)
+            ))
+            
+            fig.update_layout(
+                title=f"Scenario Pass Rate Trend - {pipeline_name}",
+                xaxis_title="Build Number",
+                yaxis_title="Pass Rate (%)",
+                height=300,
+                margin=dict(t=50, b=50, l=50, r=50)
+            )
+            
+            st.plotly_chart(fig, use_container_width=True)
+        
+        with col2:
+            # Pass/Fail count by build
+            fig = go.Figure()
+            fig.add_trace(go.Bar(
+                x=pipeline_data['build_number'],
+                y=pipeline_data['passed_scenarios'],
+                name='Passed Scenarios',
+                marker_color='#10b981'
+            ))
+            fig.add_trace(go.Bar(
+                x=pipeline_data['build_number'],
+                y=pipeline_data['failed_scenarios'],
+                name='Failed Scenarios',
+                marker_color='#ef4444'
+            ))
+            
+            fig.update_layout(
+                title=f"Pass/Fail Count by Build - {pipeline_name}",
+                xaxis_title="Build Number",
+                yaxis_title="Number of Scenarios",
+                barmode='stack',
+                height=300,
+                margin=dict(t=50, b=50, l=50, r=50)
+            )
+            
+            st.plotly_chart(fig, use_container_width=True)
+    
+    # Test Failure Analysis
+    st.markdown("""
+    <div class="section-header">
+        <h2>🔍 Test Failure Analysis</h2>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Get builds with failures
+    failed_builds = results_df[results_df['failed_scenarios'] > 0]
+    
+    if not failed_builds.empty:
+        st.markdown("### 🚨 Builds with Test Failures")
+        
+        failure_summary = failed_builds.groupby('pipeline').agg({
+            'build_number': 'count',
+            'failed_scenarios': 'sum',
+            'scenario_pass_rate': 'mean'
+        }).round(1)
+        
+        failure_summary.columns = ['Builds with Failures', 'Total Failed Scenarios', 'Avg Pass Rate']
+        
+        st.dataframe(
+            failure_summary,
+            column_config={
+                "Builds with Failures": st.column_config.NumberColumn(format="%d"),
+                "Total Failed Scenarios": st.column_config.NumberColumn(format="%d"),
+                "Avg Pass Rate": st.column_config.NumberColumn(format="%.1f%%"),
+            },
+            use_container_width=True
+        )
+        
+        # Most problematic builds
+        st.markdown("### 🎯 Most Problematic Builds")
+        worst_builds = results_df.nsmallest(10, 'scenario_pass_rate')[
+            ['pipeline', 'build_number', 'build_result', 'scenario_pass_rate', 'failed_scenarios', 'build_url']
+        ]
+        
+        st.dataframe(
+            worst_builds,
+            column_config={
+                "build_url": st.column_config.LinkColumn("🔗 Investigate"),
+                "scenario_pass_rate": st.column_config.NumberColumn("Pass Rate", format="%.1f%%"),
+                "failed_scenarios": st.column_config.NumberColumn("Failed Scenarios", format="%d"),
+            },
+            use_container_width=True,
+            hide_index=True
+        )
+    else:
+        st.success("🎉 No test failures found in recent builds!")
+    
+    # Build Performance Insights
+    st.markdown("""
+    <div class="section-header">
+        <h2>💡 Performance Insights</h2>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    insights = []
+    
+    for pipeline_name in results_df['pipeline'].unique():
+        pipeline_data = results_df[results_df['pipeline'] == pipeline_name]
+        avg_pass_rate = pipeline_data['scenario_pass_rate'].mean()
+        recent_builds = pipeline_data.nlargest(5, 'build_number')
+        recent_avg = recent_builds['scenario_pass_rate'].mean()
+        
+        if avg_pass_rate < 50:
+            insights.append(f"🚨 **{pipeline_name}**: Critical - Very low overall pass rate ({avg_pass_rate:.1f}%)")
+        elif avg_pass_rate < 80:
+            insights.append(f"⚠️ **{pipeline_name}**: Warning - Below target pass rate ({avg_pass_rate:.1f}%)")
+        else:
+            insights.append(f"✅ **{pipeline_name}**: Good - Healthy pass rate ({avg_pass_rate:.1f}%)")
+        
+        if recent_avg < avg_pass_rate - 10:
+            insights.append(f"📉 **{pipeline_name}**: Recent builds show declining trend (Recent: {recent_avg:.1f}% vs Overall: {avg_pass_rate:.1f}%)")
+        elif recent_avg > avg_pass_rate + 10:
+            insights.append(f"📈 **{pipeline_name}**: Recent builds show improvement (Recent: {recent_avg:.1f}% vs Overall: {avg_pass_rate:.1f}%)")
+    
+    if insights:
+        for insight in insights:
+            st.markdown(f"• {insight}")
+    else:
+        st.success("🎉 All pipelines are performing well!")
+
+
+def render_qa_detailed_reports(qa_pipelines):
+    """Render detailed QA reports and recommendations"""
+    
+    st.markdown("""
+    <div class="section-header">
+        <h2>📋 Detailed QA Pipeline Report</h2>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Detailed pipeline information table
+    detailed_df = qa_pipelines[[
+        "name", "folder", "last_build_status", "success_rate", 
+        "avg_build_duration_min", "total_builds", "success_count", 
+        "failure_count", "days_since_last_build", "url"
+    ]].copy()
+    
+    st.dataframe(
+        detailed_df,
+        column_config={
+            "url": st.column_config.LinkColumn("🔗 Pipeline URL"),
+            "last_build_status": st.column_config.SelectboxColumn("🎯 Status"),
+            "success_rate": st.column_config.NumberColumn("📊 Success Rate (%)", format="%.1f%%"),
+            "avg_build_duration_min": st.column_config.NumberColumn("⏱️ Avg Duration (min)", format="%.1f"),
+            "total_builds": st.column_config.NumberColumn("🔢 Total Builds", format="%d"),
+            "success_count": st.column_config.NumberColumn("✅ Success Count", format="%d"),
+            "failure_count": st.column_config.NumberColumn("❌ Failure Count", format="%d"),
+            "days_since_last_build": st.column_config.NumberColumn("📅 Days Since Last Build", format="%d"),
+        },
+        use_container_width=True,
+        hide_index=True
+    )
+    
+    # QA Health Score
+    st.markdown("""
+    <div class="section-header">
+        <h2>🎯 QA Health Score</h2>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Calculate health scores for each pipeline
+    health_scores = []
+    
+    for _, pipeline in qa_pipelines.iterrows():
+        score = 0
+        factors = []
+        
+        # Success rate factor (40 points max)
+        success_rate = pipeline['success_rate']
+        if success_rate >= 90:
+            score += 40
+            factors.append("✅ Excellent success rate")
+        elif success_rate >= 70:
+            score += 30
+            factors.append("📊 Good success rate")
+        elif success_rate >= 50:
+            score += 20
+            factors.append("⚠️ Fair success rate")
+        else:
+            score += 10
+            factors.append("🚨 Poor success rate")
+        
+        # Duration factor (30 points max)
+        duration = pipeline['avg_build_duration_min']
+        if duration <= 60:  # <= 1 hour
+            score += 30
+            factors.append("⚡ Fast execution")
+        elif duration <= 180:  # <= 3 hours
+            score += 20
+            factors.append("📊 Moderate duration")
+        elif duration <= 300:  # <= 5 hours
+            score += 10
+            factors.append("⏰ Slow execution")
+        else:
+            score += 5
+            factors.append("🐌 Very slow execution")
+        
+        # Activity factor (20 points max)
+        days_since = pipeline.get('days_since_last_build', 0)
+        if pd.isna(days_since) or days_since <= 1:
+            score += 20
+            factors.append("🔄 Recently active")
+        elif days_since <= 7:
+            score += 15
+            factors.append("📅 Active this week")
+        elif days_since <= 30:
+            score += 10
+            factors.append("📊 Active this month")
+        else:
+            score += 5
+            factors.append("⏰ Inactive")
+        
+        # Build count factor (10 points max)
+        total_builds = pipeline['total_builds']
+        if total_builds >= 50:
+            score += 10
+            factors.append("📈 Well-tested")
+        elif total_builds >= 20:
+            score += 7
+            factors.append("📊 Adequately tested")
+        elif total_builds >= 5:
+            score += 4
+            factors.append("📋 Limited testing")
+        else:
+            score += 1
+            factors.append("🚨 Minimal testing")
+        
+        health_scores.append({
+            'name': pipeline['display_name'],
+            'score': score,
+            'grade': 'A' if score >= 85 else 'B' if score >= 70 else 'C' if score >= 50 else 'D',
+            'factors': factors
+        })
+    
+    # Display health scores
+    for health in health_scores:
+        score_color = "#10b981" if health['score'] >= 85 else "#f59e0b" if health['score'] >= 70 else "#ef4444"
+        
+        st.markdown(f"""
+        <div style="border: 2px solid {score_color}; border-radius: 10px; padding: 15px; margin: 10px 0; background-color: rgba(255,255,255,0.05);">
+            <h3 style="color: {score_color}; margin: 0;">🧪 {health['name']}</h3>
+            <h2 style="color: {score_color}; margin: 5px 0;">Health Score: {health['score']}/100 (Grade {health['grade']})</h2>
+            <ul style="color: #e5e7eb; margin: 10px 0;">
+                {''.join([f"<li>{factor}</li>" for factor in health['factors']])}
+            </ul>
+        </div>
+        """, unsafe_allow_html=True)
+    
+    # Recommendations
+    st.markdown("""
+    <div class="section-header">
+        <h2>💡 QA Improvement Recommendations</h2>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    recommendations = []
+    
+    for _, pipeline in qa_pipelines.iterrows():
+        name = pipeline['display_name']
+        success_rate = pipeline['success_rate']
+        duration = pipeline['avg_build_duration_min']
+        
+        if success_rate < 50:
+            recommendations.append(f"🔧 **{name}**: Investigate test failures and improve test stability")
+        
+        if duration > 240:  # > 4 hours
+            recommendations.append(f"⚡ **{name}**: Consider test parallelization to reduce execution time")
+        
+        if pipeline['total_builds'] < 10:
+            recommendations.append(f"📈 **{name}**: Increase test frequency to build confidence")
+    
+    if not recommendations:
+        recommendations.append("🎉 **Excellent QA setup!** All pipelines are performing well.")
+    
+    for rec in recommendations:
+        st.markdown(f"• {rec}")
+
+
+def render_swift_enterprise_table(df):
+    """
+    Render SwiftEnterprise-style table with test execution metrics and date filtering.
+    """
+    st.markdown("""
+    <div class="section-header">
+        <h2>📊 SwiftEnterprise Test Execution Metrics</h2>
+        <p>Comprehensive test execution data for all components and modules</p>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Date filtering section
+    col1, col2, col3 = st.columns([1, 1, 1])
+    
+    with col1:
+        # Default to last 30 days if no date range selected
+        default_start_date = (datetime.now() - timedelta(days=30)).date()
+        start_date = st.date_input(
+            "📅 Start Date",
+            value=default_start_date,
+            help="Select start date for test execution data"
+        )
+    
+    with col2:
+        end_date = st.date_input(
+            "📅 End Date",
+            value=datetime.now().date(),
+            help="Select end date for test execution data"
+        )
+    
+    with col3:
+        st.write("")
+        st.write("")
+        if st.button("🔄 Apply Date Filter", type="primary"):
+            st.session_state.date_filter_applied = True
+            st.rerun()
+    
+    # Convert dates to timezone-aware UTC timestamps for safe comparison
+    start_datetime = datetime.combine(start_date, datetime.min.time())
+    end_datetime = datetime.combine(end_date, datetime.max.time())
+    start_ts_utc = pd.Timestamp(start_datetime, tz="UTC")
+    end_ts_utc = pd.Timestamp(end_datetime, tz="UTC")
+    
+    # We will aggregate directly from build_test_results per job, filtering builds by timestamp
+    # Group accumulator keyed by component name
+    component_accumulator = {}
+    
+    # Define component patterns and their display names
+    component_patterns = {
+        'Nimble-E2E': ['nimble', 'e2e', 'end-to-end'],
+        'SE-SM': ['se-sm', 'service-manager'],
+        'SE-ALL': ['se-all', 'ewr', 'apm', 'br'],
+        'PPM': ['ppm', 'project-portfolio'],
+        'LP': ['lp', 'license-portal'],
+        'RM': ['rm', 'resource-manager'],
+        'LM': ['lm', 'licensing', 'licensing-module'],
+        'TS': ['ts', 'test-suite'],
+        'Onboarding': ['onboarding', 'onboard'],
+        'Collab': ['collab', 'collaboration'],
+        'Blox': ['blox']
+    }
+    
+    # Initialize session state for date filter if not exists
+    if 'date_filter_applied' not in st.session_state:
+        st.session_state.date_filter_applied = False
+
+    # Helper to resolve a component name for a job row
+    def resolve_component_for_job(job_row):
+        text_fields = [str(job_row.get('name', '')), str(job_row.get('description', '')), str(job_row.get('folder', ''))]
+        for comp_name, pats in component_patterns.items():
+            combined = "\n".join(text_fields)
+            try:
+                if pd.notna(combined) and pd.Series([combined]).str.contains('|'.join(pats), case=False, na=False).iloc[0]:
+                    return comp_name
+            except Exception:
+                # Fallback manual check
+                combined_lower = combined.lower()
+                if any(pat.lower() in combined_lower for pat in pats):
+                    return comp_name
+        return None
+
+    # Iterate jobs and aggregate builds within the date window
+    for _, job in df.iterrows():
+        build_results = job.get('build_test_results')
+        if not build_results or not isinstance(build_results, list):
+            continue
+
+        comp = resolve_component_for_job(job)
+        if comp is None:
+            continue
+
+        acc = component_accumulator.setdefault(comp, {
+            'pass': 0,
+            'fail': 0,
+            'time_min': 0.0,
+            'owner': 'Active',
+            'any_disabled': False,
+            'any_inactive': False,
+        })
+
+        # Status flags from job
+        if job.get('is_disabled', False):
+            acc['any_disabled'] = True
+        if job.get('days_since_last_build', 0) > 30:
+            acc['any_inactive'] = True
+
+        for br in build_results:
+            if not isinstance(br, dict):
+                continue
+            ts_ms = br.get('timestamp')
+            if ts_ms is None:
+                continue
+            try:
+                br_ts = pd.to_datetime(ts_ms, unit='ms', utc=True)
+            except Exception:
+                continue
+
+            # Apply date window if user applied filter; otherwise include all
+            if st.session_state.get('date_filter_applied', False):
+                if not (start_ts_utc <= br_ts <= end_ts_utc):
+                    continue
+
+            acc['pass'] += int(br.get('passed_scenarios', 0))
+            acc['fail'] += int(br.get('failed_scenarios', 0))
+            acc['time_min'] += float(br.get('duration', 0) or 0) / (1000 * 60)
+
+    # Convert accumulator to list rows and finalize owner status overrides
+    component_data = []
+    for comp_name, acc in component_accumulator.items():
+        owner = 'Active'
+        if comp_name in ['Onboarding', 'Collab']:
+            owner = 'Decommissioned'
+        elif comp_name in ['Blox']:
+            owner = 'WIP'
+        elif acc['any_disabled']:
+            owner = 'Disabled'
+        elif acc['any_inactive']:
+            owner = 'Inactive'
+
+        total_exec = acc['pass'] + acc['fail']
+        component_data.append({
+            'Tool': 'Selenium',
+            'Inventory Name': comp_name,
+            'Owner': owner,
+            'Pass': acc['pass'],
+            'Fail': acc['fail'],
+            'Total': total_exec,
+            'Total Time (min)': round(acc['time_min'], 1)
+        })
+    
+    # Sort by total executions (descending)
+    component_data.sort(key=lambda x: x['Total'], reverse=True)
+    
+    # Create the table
+    if component_data:
+        # Convert to DataFrame for better display
+        table_df = pd.DataFrame(component_data)
+        
+        # Display the table with custom styling
+        st.markdown("### 📋 Test Execution Summary")
+        
+        # Create a styled table
+        st.dataframe(
+            table_df,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Tool": st.column_config.TextColumn("Tool", width="medium"),
+                "Inventory Name": st.column_config.TextColumn("Inventory Name", width="large"),
+                "Owner": st.column_config.TextColumn("Owner", width="medium"),
+                "Pass": st.column_config.NumberColumn("Pass", width="small"),
+                "Fail": st.column_config.NumberColumn("Fail", width="small"),
+                "Total": st.column_config.NumberColumn("Total", width="small"),
+                "Total Time (min)": st.column_config.NumberColumn("Total Time (min)", width="medium")
+            }
+        )
+        
+        # Summary statistics
+        total_pass_all = sum(row['Pass'] for row in component_data)
+        total_fail_all = sum(row['Fail'] for row in component_data)
+        total_executions_all = sum(row['Total'] for row in component_data)
+        total_time_all = sum(row['Total Time (min)'] for row in component_data)
+        
+        # Calculate overall pass rate
+        overall_pass_rate = (total_pass_all / total_executions_all * 100) if total_executions_all > 0 else 0
+        
+        col1, col2, col3 = st.columns(3)
+        
+        with col1:
+            st.metric("Total Executions", total_executions_all)
+        
+        with col2:
+            st.metric("Overall Pass Rate", f"{overall_pass_rate:.1f}%")
+        
+        with col3:
+            st.metric("Total Time", f"{total_time_all:.1f} min")
+        
+        # Date range info
+        if st.session_state.get('date_filter_applied', False):
+            st.info(f"📅 Data filtered for period: {start_date} to {end_date}")
+        else:
+            st.info("📅 Showing all available data. Use date filters above to narrow down the view.")
+        
+        # Export functionality
+        csv_data = table_df.to_csv(index=False)
+        dl_col, chat_col = st.columns([0.5, 0.5])
+        with dl_col:
+            st.download_button(
+                label="📥 Download CSV",
+                data=csv_data,
+                file_name=f"swift_enterprise_metrics_{start_date}_{end_date}.csv",
+                mime="text/csv"
+            )
+        with chat_col:
+            if st.button("💬 Send Summary to Google Chat", use_container_width=True):
+                # Build HTML-formatted summary for Google Chat cardsV2 (supports basic HTML in textParagraph)
+                subtitle = (
+                    f"{start_date} to {end_date}" if st.session_state.get('date_filter_applied', False)
+                    else "All Data"
+                )
+                overall_html = (
+                    f"<b>Overall</b>: Total Executions <b>{total_executions_all}</b>, "
+                    f"Pass Rate <b>{overall_pass_rate:.1f}%</b>, Time <b>{total_time_all:.1f} min</b>"
+                )
+                comp_lines = ["<b>By Component</b>:"]
+                for _, r in table_df.iterrows():
+                    comp_lines.append(
+                        f"&nbsp;&nbsp;• <b>{r['Inventory Name']}</b>: Pass {int(r['Pass'])}, "
+                        f"Fail {int(r['Fail'])}, Total {int(r['Total'])}, Time {r['Total Time (min)']} min"
+                    )
+                card_html = overall_html + "<br/>" + "<br/>".join(comp_lines)
+
+                payload = {
+                    "cardsV2": [
+                        {
+                            "cardId": "swift_enterprise_summary",
+                            "card": {
+                                "header": {
+                                    "title": "SwiftEnterprise Test Execution Summary",
+                                    "subtitle": subtitle
+                                },
+                                "sections": [
+                                    {
+                                        "widgets": [
+                                            {"textParagraph": {"text": card_html}}
+                                        ]
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+                webhook_url = (
+                    "https://chat.googleapis.com/v1/spaces/AAAAXUAHCyE/messages?key="
+                    "AIzaSyDdI0hCZtE6vySjMm-WEfRq3CPzqKqqsHI&token=fARh2Cw9S65TAlt_lbH9ujCq7Dc-"
+                    "_JRkr-5Zi9b0J2U"
+                )
+                try:
+                    with st.spinner("Sending summary to Google Chat..."):
+                        resp = requests.post(webhook_url, json=payload, timeout=20)
+                        if 200 <= resp.status_code < 300:
+                            st.success("✅ Summary sent to Google Chat")
+                        else:
+                            st.error(f"Failed to send to Chat: {resp.status_code} {resp.text}")
+                except Exception as e:
+                    st.error(f"Error sending to Google Chat: {e}")
+        
+    else:
+        st.warning("⚠️ No component data found. This might be due to:")
+        st.markdown("""
+        - No jobs matching the component patterns
+        - No test results available in the selected date range
+        - Data structure differences from expected format
+        """)
+        
+        # Show raw data for debugging
+        if st.checkbox("🔍 Show raw data for debugging"):
+            st.write("Raw filtered data:")
+            st.write(filtered_df[['name', 'folder', 'description', 'last_build_date']].head(10))

@@ -1,100 +1,101 @@
 # Jenkins Dashboard
 
-A comprehensive Streamlit application for monitoring and analyzing Jenkins jobs and pipelines with advanced insights and cleanup recommendations.
+A comprehensive CI/CD pipeline analytics and monitoring dashboard built with Streamlit.
 
 ## Features
 
-- **📊 Dashboard Overview**: Real-time monitoring of all Jenkins jobs and pipelines with success/failure rates
-- **🧹 Cleanup Insights**: Identify test jobs, inactive jobs (>60 days), and disabled pipelines for cleanup
-- **📈 Advanced Analytics**: Build duration analysis, performance insights, and outlier detection
-- **🔍 Smart Filtering**: Search by job name, folder, or status with multi-select filters
-- **📱 Modern UI**: Clean, professional interface with responsive design
-- **💾 Local Caching**: SQLite database for fast data access and offline viewing
-- **🔄 Data Sync**: Manual refresh capability with confirmation modal
-- **📊 Visualizations**: Interactive charts and graphs for data analysis
-- **📋 Export Functionality**: Download data in CSV format
+- **Real-time Jenkins Integration**: Fetches data directly from Jenkins API
+- **Pipeline Analytics**: Comprehensive analysis of build performance, success rates, and trends
+- **QA Dashboard**: Specialized view for QA pipelines with test result analysis
+- **SwiftEnterprise Table**: Test execution metrics table similar to the SwiftEnterprise format with date filtering
+- **Build Management**: Trigger builds and manage pipeline execution
+- **Data Export**: Export data in various formats for further analysis
 
-## Project Structure
+## SwiftEnterprise Table
 
+The new SwiftEnterprise table provides a comprehensive view of test execution metrics across all components and modules:
+
+### Features:
+- **Date Filtering**: Select custom date ranges to view test execution data
+- **Component Grouping**: Automatically groups jobs by component patterns (LM, PPM, LP, etc.)
+- **Test Metrics**: Shows Pass/Fail counts, script counts, and execution time
+- **Status Tracking**: Displays owner status (Active, Disabled, Decommissioned, WIP)
+- **Export Functionality**: Download data as CSV for further analysis
+
+### Component Patterns Supported:
+- **LM**: Licensing Module standalone
+- **PPM**: Project Portfolio Management
+- **LP**: License Portal
+- **RM**: Resource Manager
+- **SE-ALL**: Service Enterprise (EWR, APM, BR)
+- **SE-SM**: Service Manager
+- **Nimble-E2E**: End-to-end testing
+- **TS**: Test Suite
+- **Onboarding**: Onboarding module
+- **Collab**: Collaboration module
+- **Blox**: Blox module
+
+### Usage:
+1. Navigate to the "🧪 QA Dashboard" tab
+2. Click on the "🚀 SwiftEnterprise" sub-tab
+3. Select your desired date range using the date pickers
+4. Click "🔄 Apply Date Filter" to update the view
+5. Use the "📥 Download CSV" button to export the data
+
+## Installation
+
+1. Clone the repository
+2. Install dependencies: `pip install -r requirements.txt`
+3. Set up environment variables in `.env` file
+4. Run: `streamlit run main.py`
+
+## Docker
+
+### Build and run with Docker
+
+```bash
+docker build -t jenkins-dashboard .
+docker run --rm -p 8501:8501 \
+  -e JENKINS_USER=your_user \
+  -e JENKINS_TOKEN=your_token \
+  -e JENKINS_BASE_URL=https://jenkins.example.com \
+  -v $(pwd)/db:/app/db \
+  jenkins-dashboard
 ```
-Jenkins_Dashboard/
-├── src/
-│   ├── config.py         # Configuration management with environment variables
-│   ├── data_manager.py   # SQLite database operations and caching
-│   ├── jenkins_api.py    # Jenkins API communication and data fetching
-│   └── ui.py             # Streamlit UI components and visualizations
-├── db/
-│   └── jenkins_data.db   # SQLite database for cached Jenkins data
-├── .env                  # Environment variables (not in git)
-├── .env.example          # Environment variables template
-├── main.py               # Application entry point
-├── pyproject.toml        # Project dependencies and metadata
-├── README.md             # This file
-├── CONFIGURATION.md      # Detailed configuration guide
-└── .gitignore           # Git ignore rules
+
+### Using docker-compose
+
+1. Ensure your `.env` in project root has required variables:
+
+```env
+JENKINS_USER=...
+JENKINS_TOKEN=...
+JENKINS_BASE_URL=...
 ```
 
-## Quick Start
-0. **Install prerequesits**
-Follow the instructions for istalling uv for python package and environemnt management 
-https://docs.astral.sh/uv/getting-started/installation/
+2. Start:
 
-1. **Clone the repository:**
-   ```bash
-   git clone <repository-url>
-   cd Jenkins_Dashboard
-   ```
-
-2. **Create virtual environment and install dependencies:**
-   ```bash
-   uv sync
-   source .venv/bin/activate  # On Windows: .venv\Scripts\activate .
-   ```
-
-3. **Set up environment variables:**
-   ```bash
-   cp env_template.txt .env
-   # Edit .env with your Jenkins credentials and other configuration as mentioned in CONFIGURATION.md file
-   ```
-
-4. **Run the application:**
-   ```bash
-   uv run streamlit run main.py
-   ```
-
+```bash
+docker-compose up --build
 ```
 
-## Key Features Explained
+App will be available at http://localhost:8501
 
-### 📊 Dashboard Overview
-- **KPI Cards**: Total jobs, success rate, failure rate, average build duration
-- **Build Status Distribution**: Visual breakdown of job statuses
-- **Jobs by Folder**: Distribution of jobs across folders
-- **Interactive Data Table**: Sortable, filterable job list with pagination
+## Configuration
 
-### 🧹 Cleanup Insights
-- **Test Jobs**: Identifies jobs with test-related keywords (excluding common words)
-- **Inactive Jobs**: Shows jobs not triggered for configurable days (default: 60)
-- **Disabled Jobs**: Lists all disabled pipelines
-- **Cleanup Recommendations**: Actionable suggestions for each job type
+Set the following environment variables:
+- `JENKINS_USER`: Jenkins username
+- `JENKINS_TOKEN`: Jenkins API token
+- `JENKINS_BASE_URL`: Jenkins base URL
 
-### 📈 Advanced Analytics
-- **Build Duration Analysis**: Statistical analysis of build times
-- **Outlier Detection**: Identifies jobs with unrealistic build durations
-- **Performance Insights**: Success rate trends and build frequency analysis
+## Usage
 
-## Dependencies
+1. Start the application
+2. Configure Jenkins connection
+3. Sync data from Jenkins
+4. Explore the dashboard tabs for different insights
+5. Use the SwiftEnterprise table for test execution analysis
 
-- **Streamlit** (>=1.46.1): Web application framework
-- **Pandas** (>=2.3.1): Data manipulation and analysis
-- **Plotly** (>=6.2.0): Interactive visualizations
-- **Requests** (>=2.32.4): HTTP requests for Jenkins API
-- **Python-dotenv** (>=1.1.1): Environment variable management
+## License
 
-## Reusability
-
-This codebase is designed to be reused for different Jenkins instances. Simply update the `.env` file with different credentials and dashboard titles for each Jenkins server. See [CONFIGURATION.md](CONFIGURATION.md) for detailed examples.
-
-## Support
-
-For detailed configuration options and troubleshooting, see [CONFIGURATION.md](CONFIGURATION.md).
+MIT License
